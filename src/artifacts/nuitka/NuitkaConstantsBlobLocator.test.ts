@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { decodeNuitkaConstantsBlob } from "../../domain/nuitka/NuitkaModuleDecoder.js";
 import { locateNuitkaConstantsBlob } from "./NuitkaConstantsBlobLocator.js";
 import type { NuitkaConstantsBlobLocation } from "./NuitkaConstantsBlobProbe.js";
 import {
@@ -14,8 +15,10 @@ import {
   constantsStream,
   elfRoDataCarrier,
   emptyBytecodeChunkRegion,
+  fatMachoCarrier,
   fixtureCrc32,
   headerlessIncbinRegion,
+  machoConstCarrier,
   moduleConstantsBlobBody,
   NUITKA_BYTECODE_CHUNK_NAME,
   NUITKA_CONSTANTS_ANCHOR,
@@ -81,6 +84,31 @@ describe("legacy RT_RCDATA/3 locator", () => {
     expect(located.limitations.length).toBeGreaterThan(0);
   });
 
+  it("keeps an unknown protection and publishes no module or constant content", async () => {
+    const body = moduleConstantsBlobBody("hello_mod", [
+      { kind: "text", value: "hello" },
+    ]);
+    const image = peResource3Carrier(
+      constantsBlobWithHeader(body, { sizeOverride: body.length + 16 }),
+    );
+    const location = assertLocated(await locateNuitkaConstantsBlob(image));
+    expect(location.protection).toBe("unknown");
+
+    const decode = await decodeNuitkaConstantsBlob(
+      image.subarray(location.blobOffset, location.blobEnd),
+      {
+        declaredCrc32: location.declaredCrc32!,
+        declaredSize: location.declaredSize!,
+        protection: location.protection,
+      },
+    );
+
+    expect(decode.protection).toBe("unknown");
+    expect(decode.moduleListing).toBe("unknown");
+    expect(decode.modules).toEqual([]);
+    expect(decode.constants).toEqual([]);
+  });
+
   it("does not claim an opaque resource whose header contradicts its extent", async () => {
     // An ordinary RT_RCDATA/3 resource: zero CRC, zero declared size and
     // 32 opaque bytes. No header fact supports a Nuitka identification.
@@ -103,6 +131,28 @@ describe("legacy RT_RCDATA/3 locator", () => {
     const result = await locateNuitkaConstantsBlob(image);
 
     expect(result.kind).toBe("format-failure");
+  });
+});
+
+describe("fat Mach-O constants blobs", () => {
+  it("names later slices whose additional blobs are not decoded", async () => {
+    const first = moduleConstantsBlobBody("first_mod", [
+      { kind: "text", value: "first" },
+    ]);
+    const second = moduleConstantsBlobBody("second_mod", [
+      { kind: "text", value: "second" },
+    ]);
+    const fat = fatMachoCarrier([
+      { cpuType: 0x100000c, image: machoConstCarrier(first, 0x100000c).bytes },
+      { cpuType: 0x1000007, image: machoConstCarrier(second, 0x1000007).bytes },
+    ]);
+
+    const result = await locateNuitkaConstantsBlob(fat.bytes);
+
+    const located = assertLocated(result);
+    expect(located.limitations.join(" ")).toMatch(
+      /slice 1 carries another constants blob.*not published/,
+    );
   });
 });
 

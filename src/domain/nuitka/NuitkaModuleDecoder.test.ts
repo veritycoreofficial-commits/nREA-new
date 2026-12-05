@@ -196,6 +196,22 @@ describe("constants blob chunk stream decoding", () => {
     expect(result.limitations.join("\n")).toMatch(/declares 3 values/);
   });
 
+  it("keeps a malformed chunk name unknown instead of publishing U+FFFD", async () => {
+    // `0xff` is not valid UTF-8. Decoding it with replacement characters
+    // would publish a name the bytes do not contain.
+    const part = constantValuesChunkPart([]);
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(part.length);
+    const stream = Buffer.concat([Buffer.from([0xff, 0x00]), size, part]);
+
+    const result = await decode(stream);
+
+    expect(result.moduleListing).toBe("unknown");
+    expect(result.chunkCount).toBeNull();
+    expect(result.chunks).toEqual([]);
+    expect(result.limitations.join("\n")).toContain("not valid UTF-8");
+  });
+
   it("reads a chunk named module_table as an ordinary module", async () => {
     // `module_table` is an ordinary possible Python module name. Reserving
     // it for a table Nuitka does not emit read a real module chunk of that

@@ -23,7 +23,11 @@
  */
 import { crc32 } from "node:zlib";
 
-import { BinaryReader } from "../../domain/binaryContainer.js";
+import {
+  BinaryFormatFailure,
+  BinaryReader,
+} from "../../domain/binaryContainer.js";
+import { readPeImage } from "../../domain/native/peImage.js";
 import {
   NUITKA_BYTECODE_CHUNK_NAME,
   NUITKA_CONSTANTS_ANCHOR,
@@ -394,15 +398,24 @@ const scanAnchorSpans = (
 };
 
 /** PE file-backed sections other than the resource directory: the anchor
- * targets of a 4.1.3+ image, kept to the ranges that lie inside the file. */
+ * targets of a 4.1.3+ image, kept to the ranges that lie inside the file.
+ * The PE image owner decides every header fact; this module only projects
+ * its sections. */
 const peAnchorSpans = (
   image: Buffer,
   reader: NuitkaRangeReader,
 ): { spans: AnchorSpan[]; limited: boolean } => {
-  const sections = peFileBackedSectionSpans(image, reader);
-  if (sections === undefined) return { spans: [], limited: false };
+  let peImage: ReturnType<typeof readPeImage>;
+  try {
+    peImage = readPeImage(image, "headers");
+  } catch (cause) {
+    if (cause instanceof BinaryFormatFailure)
+      return { spans: [], limited: false };
+    throw cause;
+  }
+  reader.account(peImage.pe_size_of_headers);
   return {
-    spans: sections
+    spans: peFileBackedSectionSpans(peImage)
       .filter(
         (section) =>
           section.offset <= image.length &&
@@ -467,17 +480,51 @@ export const locateNuitkaConstantsBlob = async (
     case "fat-macho": {
       reader.account(container.tableEnd);
       let firstFailure: NuitkaConstantsBlobLocation | undefined;
-      for (const slice of container.slices) {
+      let located: NuitkaLocatedConstantsBlob | undefined;
+      const laterSliceNotes: string[] = [];
+      for (const [index, slice] of container.slices.entries()) {
         const { spans, limited } = machoAnchorSpans(image, reader, slice);
-        if (limited) return budgetUnknown();
+        if (limited) {
+          if (located !== undefined) {
+            laterSliceNotes.push(
+              `The artifact_limits.nuitka.metadata_read_bytes budget stopped examination of fat Mach-O slices after slice ${index - 1}; only the first located blob's module and constant facts are published.`,
+            );
+          } else {
+            return budgetUnknown();
+          }
+          break;
+        }
         const verdict = scanAnchorSpans(image, reader, spans);
-        if (verdict.kind === "located") return verdict;
-        // A slice whose blob boundary stayed unknown makes the image
-        // unknown; it must not fall through to "absent".
-        if (verdict.kind === "unknown") return verdict;
+        if (verdict.kind === "located") {
+          if (located === undefined) located = verdict;
+          else
+            laterSliceNotes.push(
+              `Fat Mach-O slice ${index} carries another constants blob at offset ${verdict.blobOffset}; only the first located blob is decoded, so that slice's module and constant facts are not published.`,
+            );
+          continue;
+        }
+        if (verdict.kind === "unknown") {
+          if (located === undefined) return verdict;
+          // A later slice that could not be decided never falls through to
+          // "absent"; the published facts name it as unexamined.
+          laterSliceNotes.push(
+            reader.budgetRemaining <= 0
+              ? `The artifact_limits.nuitka.metadata_read_bytes budget stopped examination of fat Mach-O slices after slice ${index - 1}; only the first located blob's module and constant facts are published.`
+              : `The constants blob boundary in fat Mach-O slice ${index} stayed unknown; that slice's module and constant facts are not published.`,
+          );
+          if (reader.budgetRemaining <= 0) break;
+          continue;
+        }
         if (verdict.kind === "format-failure" && firstFailure === undefined)
           firstFailure = verdict;
       }
+      if (located !== undefined)
+        return laterSliceNotes.length === 0
+          ? located
+          : {
+              ...located,
+              limitations: [...located.limitations, ...laterSliceNotes],
+            };
       return firstFailure ?? { kind: "absent" };
     }
     default:

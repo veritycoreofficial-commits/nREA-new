@@ -161,7 +161,8 @@ class ValueReader {
     const small = NUITKA_SMALL_INTEGER_SIGNS.get(tag);
     if (small !== undefined) return this.#smallInteger(small, start);
     const large = NUITKA_LARGE_INTEGER_SIGNS.get(tag);
-    if (large !== undefined) return this.#largeInteger(large, offset, start);
+    if (large !== undefined)
+      return this.#largeInteger(large, offset, start, publish);
     const bytesForm = NUITKA_BYTES_FORMS.get(tag);
     if (bytesForm !== undefined)
       return this.#stringValue(bytesForm, start, publish, "bytes");
@@ -283,9 +284,17 @@ class ValueReader {
     sign: NuitkaIntegerSign,
     offset: number,
     start: number,
+    publish: boolean,
   ): Attempt {
     const count = this.#bytes.number(start);
     if ("failure" in count) return count;
+    // Container elements are position/count-only. Skip limb assembly and
+    // decimal conversion for them; the limbs are still walked for bounds.
+    if (!publish) {
+      const skipped = this.#skipLimbs(count.value, count.next);
+      if ("failure" in skipped) return skipped;
+      return this.#keep({ nestedKind: "int" }, skipped.next);
+    }
     const digitsAtMost = Math.floor(count.value * 31 * DIGITS_PER_BIT) + 1;
     let limbsFrom = count.next;
     let limbCount = count.value;
@@ -356,6 +365,20 @@ class ValueReader {
       cursor = limb.next;
     }
     return { fits: true, zero: true, index: 0, start: cursor, digits: 1 };
+  }
+
+  /** Walk stored limbs only, without assembling their value. */
+  #skipLimbs(
+    count: number,
+    cursor: number,
+  ): { readonly next: number } | Failure {
+    let next = cursor;
+    for (let index = 0; index < count; index += 1) {
+      const limb = this.#bytes.varint(next);
+      if ("failure" in limb) return limb;
+      next = limb.next;
+    }
+    return { next };
   }
 
   /** The limbs, most significant first, joined in a tree so that the cost

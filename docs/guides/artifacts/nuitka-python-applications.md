@@ -261,4 +261,4 @@ carrier, dialect, CRC, archive-mode, TOC-variant and signature facts per
 sample. It downloads nothing and never executes the artifacts.
 `scripts/fixtures/nuitka/generate.mjs` builds samples with a pinned Nuitka;
 sample sources, platform lanes and environment requirements are listed in
-[Nuitka compiled artifacts](testing-lanes.md#nuitka-compiled-artifacts).
+[Nuitka compiled artifacts](../../testing-lanes.md#nuitka-compiled-artifacts).

@@ -23,6 +23,7 @@ import {
   bytecodeChunkPart,
   carrierRegionBytes,
   constantValuesChunkPart,
+  corruptKayPerFilePayload,
   elfRoDataCarrier,
   headerlessIncbinRegion,
   kaxPayload,
@@ -109,6 +110,29 @@ describe("NuitkaStandaloneAnnotation per-member annotation", () => {
       expect(metadata.payload_size).toBe(nuitkaKaxPayload().length);
       expect(metadata.trailing_carrier_bytes).toBeGreaterThanOrEqual(0);
       expect(metadata.machine).not.toBeNull();
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("keeps a member unannotated when its per-file frame is corrupt", async () => {
+    // The locator accepts the outer KAY framing; the classifier's head
+    // probe refuses the corrupt frame, so annotation must not claim it.
+    const { reader, entries } = await fixture({
+      "corrupt.bin": elfRoDataCarrier(corruptKayPerFilePayload()).bytes,
+    });
+    try {
+      const entry = entries.get("corrupt.bin");
+      if (entry === undefined) throw new Error("fixture omitted corrupt.bin");
+      const occurrence = occurrenceFor(entry);
+      const outcome = await annotateStandaloneDirectoryMember({
+        reader,
+        entry,
+        occurrence,
+        budgets: annotationBudgets(),
+      });
+      expect(outcome.status).toBe("absent");
+      expect(occurrence.artifact_format).not.toBe("nuitka");
     } finally {
       await reader.close();
     }

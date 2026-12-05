@@ -31,6 +31,7 @@ import { byteToHex } from "../../kernel/byteToHex.js";
 import { DEFAULT_NUITKA_READER_LIMITS } from "../artifactReaderLimits.js";
 import { BinaryReader } from "../binaryContainer.js";
 import { knownCoverage } from "../coverageAccumulator.js";
+import { decodeNuitkaName } from "./NuitkaNameCodec.js";
 import {
   NUITKA_CONST_INT_MAX_DECIMAL_DIGITS,
   readNuitkaConstantValue,
@@ -163,6 +164,10 @@ export interface NuitkaModuleDecodeLimits {
 export interface NuitkaModuleDecodeOptions {
   readonly declaredCrc32?: number;
   readonly declaredSize?: number;
+  /** The locator's protection decision. A non-open-source blob publishes no
+   * content: the decoder keeps the owning stage's uncertainty instead of
+   * reinterpreting a header the locator refused. */
+  readonly protection?: NuitkaModuleDecodeResult["protection"];
   /** The documented defaults apply when absent. */
   readonly limits?: NuitkaModuleDecodeLimits;
   /** Bytes the caller already retained under `representation_bytes`, such
@@ -290,8 +295,17 @@ const walkChunkRecords = (blob: Buffer, moduleCount: number): StreamWalk => {
         ok: false,
         reason: `The chunk name at offset ${cursor} exceeds the ${NUITKA_CONSTANTS_CHUNK_NAME_LIMIT}-byte name limit.`,
       };
-    const name = blob.toString("utf8", cursor, nul);
-    if (seen.has(name))
+    // Names are source bytes first: strict decoding keeps a malformed name
+    // unknown instead of publishing U+FFFD, and uniqueness compares the
+    // stored bytes so two different malformed names never collapse into one.
+    const decoded = decodeNuitkaName(blob.subarray(cursor, nul + 1), "posix");
+    if (decoded.escaped)
+      return {
+        ok: false,
+        reason: `The chunk name at offset ${cursor} is not valid UTF-8; the stream stays unparseable and no module facts are published.`,
+      };
+    const name = decoded.name;
+    if (seen.has(decoded.hex))
       return {
         ok: false,
         reason: `Duplicate chunk name "${name}" at offset ${cursor}; the stream stays unparseable.`,
@@ -317,7 +331,7 @@ const walkChunkRecords = (blob: Buffer, moduleCount: number): StreamWalk => {
         } remain inside the blob.`,
       };
     chunks.push({ name, partOffset, partSize });
-    seen.add(name);
+    seen.add(decoded.hex);
     cursor = partOffset + partSize;
   }
 };
@@ -595,6 +609,17 @@ export const decodeNuitkaConstantsBlob = async (
   const declaredSizeMatches =
     options?.declaredSize === undefined || options.declaredSize === blob.length;
 
+  // The locator owns the protection decision: a commercial marker is never
+  // published even before the CRC branch runs.
+  if (options?.protection === "commercial-data-hiding")
+    return unknownResult(
+      [
+        "The constants blob locator identified a commercial data-hiding marker; the content is never published or decrypted.",
+      ],
+      "commercial-data-hiding",
+      crcStatus,
+    );
+
   if (crcStatus === "mismatch") {
     if (
       !firstChunkNameReadable(blob) &&
@@ -615,6 +640,18 @@ export const decodeNuitkaConstantsBlob = async (
       crcStatus,
     );
   }
+
+  // The locator owns the protection decision: a header whose declared size
+  // contradicts the resource body keeps protection unknown even though the
+  // CRC matches, so its chunk bytes are never published as open-source.
+  if (options?.protection === "unknown")
+    return unknownResult(
+      [
+        "The constants blob locator could not confirm the blob's protection state; no module or constant content is published.",
+      ],
+      "unknown",
+      crcStatus,
+    );
 
   if (blob.length === 0)
     return unknownResult(

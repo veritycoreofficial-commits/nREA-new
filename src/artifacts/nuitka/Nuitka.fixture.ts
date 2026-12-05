@@ -10,11 +10,35 @@ import { peResourceFixture } from "../../domain/pe/peResources.fixture.js";
 import {
   carrierRegionBytes,
   elfRoDataRegionBytes,
+  NUITKA_KAY_MAGIC,
+  NUITKA_ZSTD_FRAME_MAGIC,
 } from "../../domain/nuitka/NuitkaStream.fixture.js";
 
 export * from "../../domain/nuitka/NuitkaStream.fixture.js";
 
 const PE_HEADER_BYTES = 0x400;
+
+/** KAY per-file stream whose declared frame fails to decompress: the carrier
+ * locator accepts the framing, the classifier's head probe refuses it. */
+export const corruptKayPerFilePayload = (): Buffer => {
+  const frame = Buffer.concat([
+    NUITKA_ZSTD_FRAME_MAGIC,
+    Buffer.from([0xde, 0xad, 0xbe, 0xef]),
+  ]);
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(4n);
+  const frameLength = Buffer.alloc(4);
+  frameLength.writeUInt32LE(frame.length);
+  return Buffer.concat([
+    NUITKA_KAY_MAGIC,
+    Buffer.from("one.bin\0", "latin1"),
+    Buffer.from([0]),
+    size,
+    frameLength,
+    frame,
+    Buffer.from([0]),
+  ]);
+};
 
 /**
  * Minimal PE64 image with one file-backed `.rdata` section: the
@@ -24,7 +48,11 @@ const PE_HEADER_BYTES = 0x400;
 export const peRdataCarrier = (
   payload: Buffer,
   context: { readonly before?: Buffer; readonly after?: Buffer } = {},
-  options: { readonly coffCharacteristics?: number } = {},
+  options: {
+    readonly coffCharacteristics?: number;
+    /** Override the declared SizeOfHeaders the fixture writes. */
+    readonly sizeOfHeaders?: number;
+  } = {},
 ): { readonly bytes: Buffer; readonly payloadOffset: number } => {
   const section = carrierRegionBytes(payload, context);
   const coffAt = 0x80 + 4;
@@ -42,7 +70,7 @@ export const peRdataCarrier = (
   bytes.writeUInt16LE(options.coffCharacteristics ?? 0, coffAt + 18);
   bytes.writeUInt16LE(optionalSize, 0x80 + 20);
   bytes.writeUInt16LE(0x20b, optionalAt);
-  bytes.writeUInt32LE(sectionRva, optionalAt + 60);
+  bytes.writeUInt32LE(options.sizeOfHeaders ?? sectionRva, optionalAt + 60);
   bytes.writeUInt32LE(0, optionalAt + 108);
   bytes.write(".rdata", sectionHeaderAt, "ascii");
   bytes.writeUInt32LE(section.length, sectionHeaderAt + 8);
